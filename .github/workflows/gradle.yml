@@ -174,7 +174,7 @@ jobs:
           public final class Config {
           public String provider = "openai";
           public String apiKey = "";
-          public String model = "gemini-2.5-flash";
+          public String model = "Qwen3.5-0.8B";
           public String url = "";
           public String friendName = "Друг";
           public int maxTokens = 300;
@@ -193,9 +193,10 @@ jobs:
           if (Files.exists(p)) {
           Config c = GSON.fromJson(Files.readString(p, StandardCharsets.UTF_8), Config.class);
           if (c != null) {
-          if (c.provider == null || c.provider.isBlank()) c.provider = "openai";
-          if (c.model == null || c.model.isBlank()) c.model = "gemini-2.5-flash";
-          if (c.friendName == null || c.friendName.isBlank()) c.friendName = "Друг";
+          public String endpoint() {
+          if (url != null && !url.isBlank()) return url;
+          return "http://127.0.0.1:8080/v1/chat/completions";
+          }
           if (c.maxTokens < 50) c.maxTokens = 300;
           return c;
           }
@@ -216,10 +217,7 @@ jobs:
           }
           }
           public String endpoint() {
-          public String endpoint() {
-          if (url != null && !url.isBlank()) return url;
-          return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-          }
+           return "http://127.0.0.1:8080/v1/chat/completions";
           }
           public boolean hasKey() {
           return apiKey != null && !apiKey.isBlank();
@@ -367,7 +365,7 @@ jobs:
           .timeout(Duration.ofSeconds(45))
           .header("content-type", "application/json");
           if (openai) {
-          rb.header("authorization", "Bearer " + cfg.apiKey.trim());
+          
           } else {
           rb.header("x-api-key", cfg.apiKey.trim());
           rb.header("anthropic-version", "2023-06-01");
