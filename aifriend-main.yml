@@ -1,0 +1,509 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.0
+      - name: src
+        run: |
+          set -e
+          cat > build.gradle <<'EOF_X'
+          plugins {
+              id 'fabric-loom' version '1.14-SNAPSHOT'
+              id 'maven-publish'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base { archivesName = project.archives_base_name }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": inputs.properties.version }
+          }
+
+          tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF_X
+          cat > gradle.properties <<'EOF_X'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+
+          minecraft_version=1.21.11
+          yarn_mappings=1.21.11+build.6
+          loader_version=0.18.2
+          fabric_version=0.140.0+1.21.11
+
+          mod_version=1.0.0
+          maven_group=dev.aifriend
+          archives_base_name=aifriend
+          EOF_X
+          cat > settings.gradle <<'EOF_X'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/aifriend
+          cat > src/main/java/dev/aifriend/AiFriend.java <<'EOF_X'
+          package dev.aifriend;
+          import com.mojang.brigadier.arguments.StringArgumentType;
+          import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+          import net.fabricmc.api.ModInitializer;
+          import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.server.command.CommandManager;
+          import net.minecraft.server.command.ServerCommandSource;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.text.Text;
+          import org.slf4j.Logger;
+          import org.slf4j.LoggerFactory;
+          public class AiFriend implements ModInitializer {
+          public static final Logger LOGGER = LoggerFactory.getLogger("aifriend");
+          @Override
+          public void onInitialize() {
+          Config.get();
+          CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
+          dispatcher.register(root("friend"));
+          dispatcher.register(root("f"));
+          });
+          ServerTickEvents.END_SERVER_TICK.register(Friend::tick);
+          ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+          Friend.forget(handler.getPlayer().getUuid());
+          Talk.forget(handler.getPlayer().getUuid());
+          });
+          }
+          private static void reply(ServerCommandSource src, String text) {
+          src.sendFeedback(() -> Text.literal(text), false);
+          }
+          private static LiteralArgumentBuilder<ServerCommandSource> root(String name) {
+          return CommandManager.literal(name)
+          .then(CommandManager.literal("summon").executes(c -> {
+          ServerPlayerEntity p = c.getSource().getPlayerOrThrow();
+          Friend.summon(c.getSource().getServer(), p);
+          reply(c.getSource(), "Друг идёт к тебе. Говори с ним: /friend say привет");
+          return 1;
+          }))
+          .then(CommandManager.literal("follow").executes(c -> {
+          Friend.follow(c.getSource().getServer(), c.getSource().getPlayerOrThrow(), true);
+          reply(c.getSource(), "Друг идёт за тобой.");
+          return 1;
+          }))
+          .then(CommandManager.literal("stay").executes(c -> {
+          Friend.follow(c.getSource().getServer(), c.getSource().getPlayerOrThrow(), false);
+          reply(c.getSource(), "Друг стоит на месте.");
+          return 1;
+          }))
+          .then(CommandManager.literal("say").then(CommandManager.argument("text", StringArgumentType.greedyString())
+          .executes(c -> {
+          Talk.ask(c.getSource().getServer(), c.getSource().getPlayerOrThrow(),
+          StringArgumentType.getString(c, "text"));
+          return 1;
+          })))
+          .then(CommandManager.literal("name").then(CommandManager.argument("name", StringArgumentType.greedyString())
+          .executes(c -> {
+          Friend.rename(c.getSource().getServer(), c.getSource().getPlayerOrThrow(),
+          StringArgumentType.getString(c, "name"));
+          reply(c.getSource(), "Теперь друга зовут " + Config.get().friendName);
+          return 1;
+          })))
+          .then(CommandManager.literal("setkey").then(CommandManager.argument("key", StringArgumentType.greedyString())
+          .executes(c -> {
+          if (!c.getSource().getServer().isSingleplayer()) {
+          reply(c.getSource(), "На сервере ключ вписывается только в config/aifriend.json.");
+          return 0;
+          }
+          Config.get().apiKey = StringArgumentType.getString(c, "key").trim();
+          Config.get().save();
+          reply(c.getSource(), "Ключ сохранён. Можно говорить: /friend say привет");
+          return 1;
+          })))
+          .then(CommandManager.literal("forget").executes(c -> {
+          Talk.forget(c.getSource().getPlayerOrThrow().getUuid());
+          reply(c.getSource(), "Друг забыл ваш разговор.");
+          return 1;
+          }))
+          .then(CommandManager.literal("status").executes(c -> {
+          ServerPlayerEntity p = c.getSource().getPlayerOrThrow();
+          Entity e = Friend.find(c.getSource().getServer(), Friend.idFor(p.getUuid()));
+          Config cfg = Config.get();
+          reply(c.getSource(), "Друг: " + (e != null && e.isAlive() ? "рядом" : "нет")
+          + ", идёт за тобой: " + Friend.isFollowing(p.getUuid())
+          + ", ИИ: " + cfg.provider + " / " + cfg.model + ", ключ: " + (cfg.hasKey() ? "есть" : "нет"));
+          return 1;
+          }));
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/aifriend
+          cat > src/main/java/dev/aifriend/Config.java <<'EOF_X'
+          package dev.aifriend;
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import net.fabricmc.loader.api.FabricLoader;
+          import java.nio.charset.StandardCharsets;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          public final class Config {
+          public String provider = "anthropic";
+          public String apiKey = "";
+          public String model = "claude-haiku-5-5";
+          public String url = "";
+          public String friendName = "Друг";
+          public int maxTokens = 300;
+          private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+          private static Config instance;
+          public static synchronized Config get() {
+          if (instance == null) instance = load();
+          return instance;
+          }
+          private static Path path() {
+          return FabricLoader.getInstance().getConfigDir().resolve("aifriend.json");
+          }
+          private static Config load() {
+          Path p = path();
+          try {
+          if (Files.exists(p)) {
+          Config c = GSON.fromJson(Files.readString(p, StandardCharsets.UTF_8), Config.class);
+          if (c != null) {
+          if (c.provider == null || c.provider.isBlank()) c.provider = "anthropic";
+          if (c.apiKey == null) c.apiKey = "";
+          if (c.model == null || c.model.isBlank()) c.model = "claude-haiku-5-5";
+          if (c.friendName == null || c.friendName.isBlank()) c.friendName = "Друг";
+          if (c.maxTokens < 50) c.maxTokens = 300;
+          return c;
+          }
+          }
+          } catch (Exception e) {
+          AiFriend.LOGGER.warn("Could not read aifriend.json, using defaults", e);
+          }
+          Config c = new Config();
+          c.save();
+          return c;
+          }
+          public synchronized void save() {
+          try {
+          Files.createDirectories(path().getParent());
+          Files.writeString(path(), GSON.toJson(this), StandardCharsets.UTF_8);
+          } catch (Exception e) {
+          AiFriend.LOGGER.warn("Could not save aifriend.json", e);
+          }
+          }
+          public String endpoint() {
+          if (url != null && !url.isBlank()) return url;
+          return provider.equalsIgnoreCase("openai")
+          ? "https:
+          : "https:
+          }
+          public boolean hasKey() {
+          return apiKey != null && !apiKey.isBlank();
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/aifriend
+          cat > src/main/java/dev/aifriend/Friend.java <<'EOF_X'
+          package dev.aifriend;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.entity.mob.MobEntity;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.server.world.ServerWorld;
+          import java.nio.charset.StandardCharsets;
+          import java.util.HashMap;
+          import java.util.Map;
+          import java.util.UUID;
+          final class Friend {
+          private static final Map<UUID, Boolean> FOLLOW = new HashMap<>();
+          private Friend() {}
+          static UUID idFor(UUID player) {
+          return UUID.nameUUIDFromBytes(("aifriend:" + player).getBytes(StandardCharsets.UTF_8));
+          }
+          static Entity find(MinecraftServer server, UUID id) {
+          for (ServerWorld w : server.getWorlds()) {
+          Entity e = w.getEntity(id);
+          if (e != null) return e;
+          }
+          return null;
+          }
+          static boolean isFollowing(UUID player) {
+          return Boolean.TRUE.equals(FOLLOW.get(player));
+          }
+          static void run(MinecraftServer server, String cmd) {
+          try {
+          server.getCommandManager().getDispatcher().execute(cmd, server.getCommandSource().withSilent());
+          } catch (Exception e) {
+          AiFriend.LOGGER.debug("command failed: {}", cmd, e);
+          }
+          }
+          private static String clean(String s) {
+          return s.replace("\\", "").replace("\"", "").replace("'", "");
+          }
+          static void summon(MinecraftServer server, ServerPlayerEntity p) {
+          UUID id = idFor(p.getUuid());
+          Entity existing = find(server, id);
+          FOLLOW.put(p.getUuid(), true);
+          if (existing != null && existing.isAlive()) {
+          run(server, "tp " + id + " " + p.getUuid());
+          return;
+          }
+          long m = id.getMostSignificantBits(), l = id.getLeastSignificantBits();
+          String uuidNbt = "[I;" + (int) (m >> 32) + "," + (int) m + "," + (int) (l >> 32) + "," + (int) l + "]";
+          String nbt = "{UUID:" + uuidNbt + ",CustomName:\"" + clean(Config.get().friendName)
+          + "\",CustomNameVisible:1b,Invulnerable:1b,PersistenceRequired:1b,Tags:[\"aifriend\"],"
+          + "VillagerData:{profession:\"minecraft:nitwit\",level:1,type:\"minecraft:plains\"}}";
+          run(server, "execute as " + p.getUuid() + " at @s run summon minecraft:villager ~ ~ ~ " + nbt);
+          }
+          static void rename(MinecraftServer server, ServerPlayerEntity p, String name) {
+          Config.get().friendName = clean(name).trim();
+          Config.get().save();
+          run(server, "data modify entity " + idFor(p.getUuid()) + " CustomName set value \"" + Config.get().friendName + "\"");
+          }
+          static void follow(MinecraftServer server, ServerPlayerEntity p, boolean on) {
+          FOLLOW.put(p.getUuid(), on);
+          if (!on) {
+          Entity e = find(server, idFor(p.getUuid()));
+          if (e instanceof MobEntity) ((MobEntity) e).getNavigation().stop();
+          }
+          }
+          static void act(MinecraftServer server, ServerPlayerEntity p, String action) {
+          if (action.equals("stay")) {
+          follow(server, p, false);
+          } else if (action.equals("come")) {
+          summon(server, p);
+          } else {
+          follow(server, p, true);
+          }
+          }
+          static double distance(MinecraftServer server, ServerPlayerEntity p) {
+          Entity e = find(server, idFor(p.getUuid()));
+          if (e == null) return -1;
+          double dx = e.getX() - p.getX(), dy = e.getY() - p.getY(), dz = e.getZ() - p.getZ();
+          return Math.sqrt(dx * dx + dy * dy + dz * dz);
+          }
+          static void tick(MinecraftServer server) {
+          if (server.getTicks() % 10 != 0) return;
+          for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+          if (!isFollowing(p.getUuid())) continue;
+          Entity e = find(server, idFor(p.getUuid()));
+          if (!(e instanceof MobEntity)) continue;
+          double d = distance(server, p);
+          if (d > 28) {
+          run(server, "tp " + e.getUuid() + " " + p.getUuid());
+          } else if (d > 4.5) {
+          ((MobEntity) e).getNavigation().startMovingTo(p, 1.1);
+          }
+          }
+          }
+          static void forget(UUID player) {
+          FOLLOW.remove(player);
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/aifriend
+          cat > src/main/java/dev/aifriend/Llm.java <<'EOF_X'
+          package dev.aifriend;
+          import com.google.gson.JsonArray;
+          import com.google.gson.JsonObject;
+          import com.google.gson.JsonParser;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.nio.charset.StandardCharsets;
+          import java.time.Duration;
+          import java.util.List;
+          import java.util.concurrent.CompletableFuture;
+          final class Llm {
+          private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+          private Llm() {}
+          static CompletableFuture<String> chat(Config cfg, String system, List<String[]> history) {
+          boolean openai = cfg.provider.equalsIgnoreCase("openai");
+          JsonObject body = new JsonObject();
+          body.addProperty("model", cfg.model);
+          body.addProperty("max_tokens", cfg.maxTokens);
+          JsonArray msgs = new JsonArray();
+          if (openai) {
+          JsonObject s = new JsonObject();
+          s.addProperty("role", "system");
+          s.addProperty("content", system);
+          msgs.add(s);
+          } else {
+          body.addProperty("system", system);
+          }
+          for (String[] m : history) {
+          JsonObject o = new JsonObject();
+          o.addProperty("role", m[0]);
+          o.addProperty("content", m[1]);
+          msgs.add(o);
+          }
+          body.add("messages", msgs);
+          HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(cfg.endpoint()))
+          .timeout(Duration.ofSeconds(45))
+          .header("content-type", "application/json");
+          if (openai) {
+          rb.header("authorization", "Bearer " + cfg.apiKey.trim());
+          } else {
+          rb.header("x-api-key", cfg.apiKey.trim());
+          rb.header("anthropic-version", "2023-06-01");
+          }
+          HttpRequest req = rb.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8)).build();
+          return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)).thenApply(resp -> {
+          String text = resp.body();
+          if (resp.statusCode() != 200) {
+          String shown = text == null ? "" : text.substring(0, Math.min(200, text.length()));
+          throw new RuntimeException("HTTP " + resp.statusCode() + ": " + shown);
+          }
+          try {
+          JsonObject json = JsonParser.parseString(text).getAsJsonObject();
+          if (openai) {
+          return json.getAsJsonArray("choices").get(0).getAsJsonObject()
+          .getAsJsonObject("message").get("content").getAsString();
+          }
+          return json.getAsJsonArray("content").get(0).getAsJsonObject().get("text").getAsString();
+          } catch (Exception e) {
+          throw new RuntimeException("Unexpected answer from the AI service");
+          }
+          });
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/aifriend
+          cat > src/main/java/dev/aifriend/Talk.java <<'EOF_X'
+          package dev.aifriend;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Formatting;
+          import java.util.ArrayDeque;
+          import java.util.ArrayList;
+          import java.util.Deque;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.UUID;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+          final class Talk {
+          private static final Map<UUID, Deque<String[]>> MEMORY = new HashMap<>();
+          private static final Set<UUID> BUSY = new HashSet<>();
+          private static final Pattern ACTION = Pattern.compile("\\[\\[(follow|stay|come)\\]\\]");
+          private Talk() {}
+          static void forget(UUID player) {
+          MEMORY.remove(player);
+          BUSY.remove(player);
+          }
+          static void say(ServerPlayerEntity p, String text) {
+          p.sendMessage(Text.literal("<" + Config.get().friendName + "> ").formatted(Formatting.AQUA)
+          .append(Text.literal(text).formatted(Formatting.WHITE)), false);
+          }
+          private static String systemPrompt(MinecraftServer server, ServerPlayerEntity p) {
+          long t = server.getOverworld().getTimeOfDay() % 24000L;
+          double d = Friend.distance(server, p);
+          String where = d < 0 ? "тебя сейчас нет рядом с игроком" : "ты в " + Math.round(d) + " блоках от игрока";
+          String mode = Friend.isFollowing(p.getUuid()) ? "идёшь за игроком" : "стоишь на месте";
+          return "Ты " + Config.get().friendName + ", добрый друг, который живёт в мире Minecraft рядом с игроком "
+          + p.getName().getString() + ". Отвечай коротко (одно-два предложения), по-дружески и на том языке, "
+          + "на котором пишет игрок. Не выдумывай предметы и способности, которых у тебя нет: ты умеешь только "
+          + "ходить за игроком, стоять на месте и подходить к нему, ломать блоки и драться пока не умеешь. "
+          + "Если уместно, закончи ответ одной меткой: [[follow]] (идти за игроком), [[stay]] (стоять) или "
+          + "[[come]] (подойти к игроку). Метку используй только когда игрок об этом просит или это очевидно нужно. "
+          + "Сейчас: здоровье игрока " + Math.round(p.getHealth()) + " из 20, сытость "
+          + p.getHungerManager().getFoodLevel() + " из 20, " + (t < 13000L ? "день" : "ночь")
+          + ", ты " + mode + ", " + where + ".";
+          }
+          static void ask(MinecraftServer server, ServerPlayerEntity player, String input) {
+          Config cfg = Config.get();
+          UUID id = player.getUuid();
+          if (!cfg.hasKey()) {
+          say(player, "Мне нужен ключ ИИ. Впиши его в config/aifriend.json (поле apiKey) или командой /friend setkey <ключ> в одиночной игре.");
+          return;
+          }
+          if (BUSY.contains(id)) {
+          player.sendMessage(Text.literal("Друг ещё думает...").formatted(Formatting.GRAY), false);
+          return;
+          }
+          String text = input.length() > 300 ? input.substring(0, 300) : input;
+          Deque<String[]> hist = MEMORY.computeIfAbsent(id, k -> new ArrayDeque<>());
+          hist.addLast(new String[]{"user", text});
+          while (hist.size() > 12) hist.removeFirst();
+          while (!hist.isEmpty() && hist.peekFirst()[0].equals("assistant")) hist.removeFirst();
+          BUSY.add(id);
+          List<String[]> copy = new ArrayList<>(hist);
+          String system = systemPrompt(server, player);
+          Llm.chat(cfg, system, copy).whenComplete((reply, err) -> server.execute(() -> {
+          BUSY.remove(id);
+          if (err != null) {
+          Throwable cause = err.getCause() != null ? err.getCause() : err;
+          say(player, "Не получилось ответить: " + cause.getMessage());
+          return;
+          }
+          String action = null;
+          Matcher m = ACTION.matcher(reply);
+          while (m.find()) action = m.group(1);
+          String clean = ACTION.matcher(reply).replaceAll("").trim();
+          if (clean.isEmpty()) clean = "...";
+          Deque<String[]> h = MEMORY.computeIfAbsent(id, k -> new ArrayDeque<>());
+          h.addLast(new String[]{"assistant", clean});
+          while (h.size() > 12) h.removeFirst();
+          say(player, clean);
+          if (action != null) Friend.act(server, player, action);
+          }));
+          }
+          }
+          EOF_X
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json <<'EOF_X'
+          {
+            "schemaVersion": 1,
+            "id": "aifriend",
+            "version": "${version}",
+            "name": "AI Friend",
+            "description": "A friend who lives next to you, follows you and talks using an AI model (bring your own API key).",
+            "authors": ["You"],
+            "license": "MIT",
+            "environment": "*",
+            "entrypoints": {
+              "main": ["dev.aifriend.AiFriend"]
+            },
+            "depends": {
+              "fabricloader": ">=0.18.1",
+              "minecraft": "~1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF_X
+      - run: gradle build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-jar
+          path: build/libs/*.jar
