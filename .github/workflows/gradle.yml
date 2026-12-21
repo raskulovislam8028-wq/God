@@ -163,7 +163,7 @@ jobs:
           }
           EOF_X
           mkdir -p src/main/java/dev/aifriend
-          cat > src/main/java/dev/aifriend/Config.java <<'EOF_X'
+                    cat > src/main/java/dev/aifriend/Config.java <<'EOF_X'
           package dev.aifriend;
           import com.google.gson.Gson;
           import com.google.gson.GsonBuilder;
@@ -171,57 +171,68 @@ jobs:
           import java.nio.charset.StandardCharsets;
           import java.nio.file.Files;
           import java.nio.file.Path;
+
           public final class Config {
-          public String provider = "openai";
-          public String apiKey = "";
-          public String model = "Qwen3.5-0.8B";
-          public String url = "";
-          public String friendName = "Друг";
-          public int maxTokens = 300;
-          private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-          private static Config instance;
-          public static synchronized Config get() {
-          if (instance == null) instance = load();
-          return instance;
+              public String provider = "openai";
+              public String apiKey = "";
+              public String model = "Qwen3.5-0.8B";
+              public String url = "http://127.0.0.1:8080/v1/chat/completions";
+              public String friendName = "Друг";
+              public int maxTokens = 300;
+
+              private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+              private static Config instance;
+
+              public static synchronized Config get() {
+                  if (instance == null) instance = load();
+                  return instance;
+              }
+
+              private static Path path() {
+                  return FabricLoader.getInstance().getConfigDir().resolve("aifriend.json");
+              }
+
+              private static Config load() {
+                  Path p = path();
+                  try {
+                      if (Files.exists(p)) {
+                          Config c = GSON.fromJson(
+                              Files.readString(p, StandardCharsets.UTF_8),
+                              Config.class
+                          );
+                          if (c != null) {
+                              if (c.provider == null || c.provider.isBlank()) c.provider = "openai";
+                              if (c.apiKey == null) c.apiKey = "";
+                              if (c.model == null || c.model.isBlank()) c.model = "Qwen3.5-0.8B";
+                              if (c.friendName == null || c.friendName.isBlank()) c.friendName = "Друг";
+                              if (c.maxTokens < 50) c.maxTokens = 300;
+                              return c;
+                          }
+                      }
+                  } catch (Exception e) {
+                      AiFriend.LOGGER.warn("Could not read config", e);
+                  }
+                  Config c = new Config();
+                  c.save();
+                  return c;
           }
-          private static Path path() {
-          return FabricLoader.getInstance().getConfigDir().resolve("aifriend.json");
-          }
-          private static Config load() {
-          Path p = path();
-          try {
-          if (Files.exists(p)) {
-          Config c = GSON.fromJson(Files.readString(p, StandardCharsets.UTF_8), Config.class);
-          if (c != null) {
-          public String endpoint() {
-          if (url != null && !url.isBlank()) return url;
-          return "http://127.0.0.1:8080/v1/chat/completions";
-          }
-          if (c.maxTokens < 50) c.maxTokens = 300;
-          return c;
-          }
-          }
-          } catch (Exception e) {
-          AiFriend.LOGGER.warn("Could not read aifriend.json, using defaults", e);
-          }
-          Config c = new Config();
-          c.save();
-          return c;
-          }
-          public synchronized void save() {
-          try {
-          Files.createDirectories(path().getParent());
-          Files.writeString(path(), GSON.toJson(this), StandardCharsets.UTF_8);
-          } catch (Exception e) {
-          AiFriend.LOGGER.warn("Could not save aifriend.json", e);
-          }
-          }
-          public String endpoint() {
-           return "http://127.0.0.1:8080/v1/chat/completions";
-          }
-          public boolean hasKey() {
-          return apiKey != null && !apiKey.isBlank();
-          }
+              public synchronized void save() {
+                  try {
+                      Files.createDirectories(path().getParent());
+                      Files.writeString(path(), GSON.toJson(this), StandardCharsets.UTF_8);
+                  } catch (Exception e) {
+                      AiFriend.LOGGER.warn("Could not save config", e);
+                  }
+              }
+
+              public String endpoint() {
+                  if (url != null && !url.isBlank()) return url;
+                  return "http://127.0.0.1:8080/v1/chat/completions";
+              }
+
+              public boolean hasKey() {
+                  return true;
+              }
           }
           EOF_X
           mkdir -p src/main/java/dev/aifriend
