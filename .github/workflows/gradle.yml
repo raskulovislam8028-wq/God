@@ -172,9 +172,9 @@ jobs:
           import java.nio.file.Files;
           import java.nio.file.Path;
           public final class Config {
-          public String provider = "anthropic";
+          public String provider = "openai";
           public String apiKey = "";
-          public String model = "claude-haiku-5-5";
+          public String model = "gemini-2.5-flash";
           public String url = "";
           public String friendName = "Друг";
           public int maxTokens = 300;
@@ -193,9 +193,8 @@ jobs:
           if (Files.exists(p)) {
           Config c = GSON.fromJson(Files.readString(p, StandardCharsets.UTF_8), Config.class);
           if (c != null) {
-          if (c.provider == null || c.provider.isBlank()) c.provider = "anthropic";
-          if (c.apiKey == null) c.apiKey = "";
-          if (c.model == null || c.model.isBlank()) c.model = "claude-haiku-5-5";
+          if (c.provider == null || c.provider.isBlank()) c.provider = "openai";
+          if (c.model == null || c.model.isBlank()) c.model = "gemini-2.5-flash";
           if (c.friendName == null || c.friendName.isBlank()) c.friendName = "Друг";
           if (c.maxTokens < 50) c.maxTokens = 300;
           return c;
@@ -217,10 +216,10 @@ jobs:
           }
           }
           public String endpoint() {
+          public String endpoint() {
           if (url != null && !url.isBlank()) return url;
-          return provider.equalsIgnoreCase("openai")
-          ? "https://api.openai.com/v1/chat/completions"
-          : "https://api.anthropic.com/v1/messages";
+          return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+          }
           }
           public boolean hasKey() {
           return apiKey != null && !apiKey.isBlank();
